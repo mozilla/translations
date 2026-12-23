@@ -1,0 +1,12 @@
+{
+  "deployment": "hy-mt3-fp8-h100-smoke",
+  "batch_size": 50000,
+  "concurrency": 64,
+  "decoding": {
+    "temperature": 0.7,
+    "top_p": 1.0,
+    "top_k": -1,
+    "repetition_penalty": 1.0,
+    "n": 1
+  }
+}

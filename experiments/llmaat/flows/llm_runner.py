@@ -1,4 +1,6 @@
 import abc
+import os
+
 import prompts
 
 
@@ -454,6 +456,110 @@ class VllmHyMT2(VllmModel):
         )
         return [{"role": "user", "content": prompt}]
 
+    def run(self, max_new_tokens, params, prompts):
+        from vllm import SamplingParams
+
+        # Do not stop at new lines, see join_lines
+        return self.llm.generate(
+            prompts, SamplingParams(max_tokens=max_new_tokens, **params["decoding"])
+        )
+
+    def parse_outputs(self, outputs):
+        return [self.join_lines(cand.text) for output in outputs for cand in output.outputs]
+
+    @staticmethod
+    def join_lines(text):
+        """
+        The model can add line breaks, for example after a heading. The input is always one line,
+        so join them. Using only the first line would cut off the rest of the translation
+        """
+        return " ".join(text.split())
+
+
+class TogetherHyMT3(VllmHyMT2):
+    """
+    https://huggingface.co/tencent/Hy-MT3-30B-A3B-FP8
+    Uses the same prompt as Hy-MT2.
+
+    Runs on a remote vLLM server, a Together AI Dedicated Container Inference deployment, see
+    https://github.com/Firefox-AI/fx-ai-platform-custom-inference/tree/main/together-ai-dci
+    Requires TOGETHER_API_KEY in the environment.
+    """
+
+    BASE_URL = "https://api.together.ai/v1/deployment-request/{deployment}/v1"
+    # vLLM sampling parameters that are not a part of the OpenAI API
+    VLLM_PARAMS = {"top_k", "min_p", "repetition_penalty"}
+
+    def get_repo(self, target_lang):
+        suffix = "-FP8" if self.fp8 else ""
+        return f"tencent/Hy-MT3-{self.size}{suffix}"
+
+    def create(self, model_path, params):
+        """model_path is the name of the model on the server"""
+        import httpx2
+        from openai import DefaultHttpx2Client, OpenAI
+
+        self.served_model = model_path
+        # (latency in seconds, number of output tokens) for each request
+        self.request_stats = []
+        self.client = OpenAI(
+            api_key=os.environ["TOGETHER_API_KEY"],
+            base_url=self.BASE_URL.format(deployment=params["deployment"]),
+            timeout=300,
+            # retries connection errors, 429 and 5xx with exponential backoff
+            max_retries=8,
+            # by default only 100 connections are reused
+            http_client=DefaultHttpx2Client(
+                limits=httpx2.Limits(
+                    max_connections=params["concurrency"],
+                    max_keepalive_connections=params["concurrency"],
+                )
+            ),
+        )
+
+    def translate_batch(self, texts, from_lang, to_lang, params):
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        decoding = dict(params["decoding"])
+        extra_body = {key: decoding.pop(key) for key in self.VLLM_PARAMS & decoding.keys()}
+
+        def translate(text):
+            start = time.monotonic()
+            # max_tokens is not set, so the output is limited only by --max-model-len of the server
+            response = self.client.chat.completions.create(
+                model=self.served_model,
+                messages=self.get_chat_prompt(text, from_lang, to_lang, None),
+                extra_body=extra_body,
+                **decoding,
+            )
+            output_tokens = response.usage.completion_tokens if response.usage else 0
+            self.request_stats.append((time.monotonic() - start, output_tokens))
+            return response.choices
+
+        with ThreadPoolExecutor(params["concurrency"]) as executor:
+            futures = [executor.submit(translate, text) for text in texts]
+            results = []
+            log_every = max(1, len(futures) // 10)
+            try:
+                for future in futures:
+                    results.append(future.result())
+                    if len(results) % log_every == 0:
+                        print(f"Translated {len(results)}/{len(futures)}", flush=True)
+            except Exception:
+                # do not send the rest of the requests if one has failed after all retries
+                executor.shutdown(wait=False, cancel_futures=True)
+                raise
+
+        candidates = [choice for choices in results for choice in choices]
+        truncated = sum(choice.finish_reason == "length" for choice in candidates)
+        outputs = [self.join_lines(choice.message.content or "") for choice in candidates]
+        print(f"Candidates: {len(outputs)}, truncated: {truncated}, empty: {outputs.count('')}")
+
+        n = decoding.get("n", 1)
+        assert len(outputs) == n * len(texts)
+        return [outputs[i : i + n] for i in range(0, len(outputs), n)] if n > 1 else outputs
+
 
 class Runner:
     MODELS = {
@@ -480,6 +586,7 @@ class Runner:
         "hy-mt2-1.8b-fp8-vllm": VllmHyMT2("1.8B"),
         "hy-mt2-7b-fp8-vllm": VllmHyMT2("7B"),
         "hy-mt2-30b-a3b-fp8-vllm": VllmHyMT2("30B-A3B"),
+        "hy-mt3-30b-a3b-fp8-together": TogetherHyMT3("30B-A3B"),
         "deepseek-llama-8b": DeepSeek("Llama", 8),
         "deepseek-llama-70b": DeepSeek("Llama", 70),
         "deepseek-qwen-14b": DeepSeek("Qwen", 14),

@@ -147,3 +147,6 @@ media
 
 # Ignore lid models
 pipeline/clean/tools/*.bin
+
+# Metaflow local datastore
+.metaflow/

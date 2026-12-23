@@ -81,6 +81,36 @@ vLLM config:
 }
 ```
 
+### Evaluating a model hosted on Together AI
+
+[experiments/llmaat/flows/llm_eval_remote_flow.py](https://github.com/mozilla/translations/tree/main/experiments/llmaat/flows/llm_eval_remote_flow.py) runs the same evaluation, but the LLM is served by vLLM on Together AI. 
+Deploy the model first, see [fx-ai-platform-custom-inference](https://github.com/Firefox-AI/fx-ai-platform-custom-inference).
+
+The flow does not use Kubernetes, all steps run on the local machine. COMET and MetricX also run locally, on a GPU if there is one (CUDA or Apple).
+
+```bash
+pip install metaflow
+brew install micromamba
+gcloud auth application-default login # to upload translations to GCS
+export METAFLOW_PROFILE=local
+export TOGETHER_API_KEY=... # the key must belong to the project of the deployment
+export WANDB_API_KEY=...
+cd experiments/llmaat/flows
+python llm_eval_remote_flow.py --environment=pypi --config config ./configs/config.together.hymt3.json \
+    run --experiment default --model hy-mt3-30b-a3b-fp8-together --max-workers 1
+```
+
+For a quick test add `--limit 20 --offline True --skip_upload True --metricx_size large`.
+
+`--metricx_size` is `xxl` by default to be comparable with the other runs. It requires about 35GB of memory.
+
+Config options specific to this flow:
+
+- `deployment` - the name of the Together AI deployment (`name` in `jig.toml`)
+- `concurrency` - the number of simultaneous requests. Reduce it when increasing `decoding.n`, as the server processes `concurrency * n` sequences (`--max-num-seqs` is 512)
+
+The context size is set on the server with `--max-model-len`. The `decode` step prints how many translations were truncated because of it.
+
 ## Generating datasets
 
 Run [experiments/llmaat/flows/llm_run_flow.py](https://github.com/mozilla/translations/tree/main/experiments/llmaat/flows/llm_run_flow.py) on Mozilla Outerbounds Metaflow:
@@ -99,6 +129,18 @@ python llm_run_flow.py \
 `--max-workers 4` - run 4 tasks max simultaneously (current limitation on the number of GPUs)
 
 The translations will be uploaded to `gs://releng-translations-dev/data/llm/`.
+
+### Using a model hosted on Together AI
+
+[experiments/llmaat/flows/llm_run_remote_flow.py](https://github.com/mozilla/translations/tree/main/experiments/llmaat/flows/llm_run_remote_flow.py) translates the same data with a remote model and runs locally, without Kubernetes and GPUs. 
+See [the setup](#evaluating-a-model-hosted-on-together-ai). QE reranking is not supported.
+
+```bash
+python llm_run_remote_flow.py --environment=pypi --config config ./configs/config.together.hymt3-run.json \
+    run --experiment speed-test --lang hu_HU --lines 20000 --part_size 2500 --concurrency 64 --max-workers 8
+```
+
+It sends up to `max-workers * concurrency` simultaneous requests and prints the speed at the end. Add `--upload True` to save the result to GCS.
 
 ## Quality aware decoding (QE reranking)
 

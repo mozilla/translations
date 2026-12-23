@@ -81,7 +81,7 @@ def load_data(lang):
     return filtered["source"], filtered["target"]
 
 
-def eval_comet(source_texts, target_translations, target_references):
+def eval_comet(source_texts, target_translations, target_references, gpus=1):
     import comet
 
     comet_checkpoint = comet.download_model("Unbabel/wmt22-comet-da")
@@ -89,7 +89,7 @@ def eval_comet(source_texts, target_translations, target_references):
     comet_data = []
     for source, target, target_ref in zip(source_texts, target_translations, target_references):
         comet_data.append({"src": source, "mt": target, "ref": target_ref})
-    comet_results = comet_model.predict(comet_data, gpus=1)
+    comet_results = comet_model.predict(comet_data, gpus=gpus)
     return round(comet_results.system_score * 100, 2)
 
 
@@ -111,10 +111,16 @@ def eval_metricx(
     from statistics import mean
     from metricx.predict import predict
 
+    # Batch lines of similar length together to reduce padding, it makes inference a lot faster.
+    # The order doesn't matter because only the mean scores are returned
+    examples = sorted(
+        zip(source_texts, target_translations, target_references),
+        key=lambda ex: sum(len(text) for text in ex),
+        reverse=True,
+    )
+
     with open("input.jsonl", "w") as in_file:
-        for source, target, target_ref in zip(
-            source_texts, target_translations, target_references
-        ):
+        for source, target, target_ref in examples:
             ex_dict = {"source": source, "reference": target_ref, "hypothesis": target}
             in_file.write(json.dumps(ex_dict) + "\n")
 
@@ -158,6 +164,10 @@ def select_best(
 ) -> List[str]:
     import json
     from metricx.predict import predict
+
+    # Runner.translate returns strings instead of lists of candidates when n = 1
+    if isinstance(translations[0], str):
+        translations = [[translation] for translation in translations]
 
     with open("input.jsonl", "w") as in_file:
         for (

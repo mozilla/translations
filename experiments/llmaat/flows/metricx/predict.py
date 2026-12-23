@@ -1,3 +1,4 @@
+import gc
 import json
 import os
 
@@ -67,14 +68,16 @@ def predict(
         device = torch.device("cuda")
         per_device_batch_size = batch_size // torch.cuda.device_count()
     else:
-        device = torch.device("cpu")
+        # the same device as transformers.Trainer uses
+        device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
         per_device_batch_size = batch_size
 
     tokenizer = transformers.AutoTokenizer.from_pretrained(tokenizer)
 
-    model = models.MT5ForRegression.from_pretrained(model_name_or_path, torch_dtype="auto")
-
-    model.to(device)
+    # Load the weights directly to the device to not keep two copies of the model in memory
+    model = models.MT5ForRegression.from_pretrained(
+        model_name_or_path, torch_dtype="auto", device_map={"": device}
+    )
     model.eval()
 
     ds, datacollator = get_dataset(
@@ -92,6 +95,14 @@ def predict(
     )
     trainer = transformers.Trainer(model=model, args=training_args, data_collator=datacollator)
     predictions, _, _ = trainer.predict(test_dataset=ds["test"])
+
+    # Free the memory, this function is called several times in the same process
+    del trainer, model
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    elif torch.backends.mps.is_available():
+        torch.mps.empty_cache()
 
     dirname = os.path.dirname(output_file)
     if dirname:
