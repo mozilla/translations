@@ -24,7 +24,7 @@ When making changes to Taskcluster parts of the pipeline it is often necessary t
 
 1. Prepare a config by automatically generating one with the config generator.
    For example: `task config-generator -- en lt --name experiments-2024-H2`
-   Compare it against the [production config](https://github.com/mozilla/translations/tree/main/configs/tc.prod.yml) which has inline documentation and refer to the [model training guide](../training/README.md).
+   Compare it against the [production config](https://github.com/mozilla/translations/blob/main/taskcluster/configs/config.prod.yml) which has inline documentation and refer to the [model training guide](../training/README.md).
 
 1. Run `task train -- --config path/to/config.yml`. For more configuration options on the script add `--help`.
 
